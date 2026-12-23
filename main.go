@@ -40,15 +40,12 @@ func buildInstance(req storage.InstanceInitRequest) (storage.PluginBuiltInstance
 	if err != nil {
 		return storage.PluginBuiltInstance{}, err
 	}
-	allowRender := false
 	strategy := drivers3.DefaultMultipartStrategy()
 	if typed, ok := drv.(*drivers3.Driver); ok {
-		allowRender = typed.RenderThumbEnabled()
 		strategy = typed.MultipartStrategy()
 	}
 	return storage.PluginBuiltInstance{
 		Driver:            drv,
 		MultipartStrategy: strategy,
-		AllowThumbRender:  &allowRender,
 	}, nil
 }

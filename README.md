@@ -1,73 +1,64 @@
-# S3 & Qiniu Render Storage Driver
+# S3 存储插件
 
-Lumichera 托管式 Storage 插件，为应用提供 S3 兼容对象存储，并可选使用七牛云 Kodo 的 `imageMogr2` 服务端生成缩略图。
+English: [README.en.md](./README.en.md) | **简体中文**
 
-## 插件信息
+这是一个给 Lumichera 用的 S3 存储插件，用来把文件存到 AWS S3 或其他兼容 S3 的云存储服务里。
 
-| 项目 | 值 |
+## 基本信息
+
+| 项目 | 内容 |
 | --- | --- |
 | 插件 ID | `lumichera_storage_s3` |
 | 类型 | `Storage`（存储类型：`s3`） |
 | 版本 | `1.0.0` |
-| 最低服务版本 | `1.5.0` |
-| 协议 | Storage protocol v1；gRPC v1，mTLS |
-| 清单 | [manifest.json](./manifest.json) |
-| 配置 schema | [config.schema.json](./config.schema.json) |
+| 最低 Lumichera 版本 | `1.5.0` |
+| 通信方式 | Storage 协议 v1（基于加密的 gRPC v1） |
+| 插件信息文件 | [manifest.json](./manifest.json) |
+| 配置说明文件 | [config.schema.json](./config.schema.json) |
 | 图标 | [icon.png](./icon.png) |
 
-插件版本、运行入口和兼容性声明以 [manifest.json](./manifest.json) 为准。
+版本、启动方式和支持的系统，以 [manifest.json](./manifest.json) 为准。
 
-## 能力与兼容性
+## 能做什么 / 不支持什么
 
-- 连接 AWS S3，以及实现 S3 协议的服务，例如 MinIO、阿里云 OSS、腾讯云 COS、Cloudflare R2 和 Backblaze B2。
-- 支持对象上传、读取、范围读取、查询和删除；支持流式及分片上传，并提供分片续传接口。
-- 范围读取可用；追加写入、原子移动和本地文件路径能力不适用。需要本地文件路径的处理由宿主先将对象暂存到本地。
-- 可选的服务端缩略图目前使用七牛 Kodo `imageMogr2`，不适用于一般 S3 端点。
-- 清单声明支持 Windows、Linux，以及 amd64、arm64。默认构建目标为 Windows/amd64、Linux/amd64 和 Linux/arm64；实际可下载的平台以对应发布包为准。
+- 支持 AWS S3，以及常见兼容 S3 的服务，比如 MinIO、阿里云 OSS、腾讯云 COS、Cloudflare R2、Backblaze B2。
+- 支持上传、下载、只读文件的一部分、查看文件信息、删除文件。
+- 支持边读边传（流式上传）和把大文件切块上传（分片上传），也支持中途断开后接着传。
+- 不支持往已有文件末尾追加内容、直接改名/移动、直接当作本地文件路径使用，也不提供服务端生成缩略图的功能。如果某个操作需要本地文件，Lumichera 会先把它临时下载到本地再处理。
+- 支持 Windows 和 Linux（amd64、arm64）。默认会打 Windows/amd64、Linux/amd64 和 Linux/arm64 三个安装包，具体有哪些可以下载，以实际发布的安装包为准。
 
-## 配置
+## 怎么配置
 
-连接参数放在宿主传入的 `settings` 中；`root` 是对象键的公共前缀。字段定义和界面提示见 [config.schema.json](./config.schema.json)。
+连接信息写在 `settings` 里；`root` 用来给所有文件加一个统一的目录前缀。完整字段和界面提示见 [config.schema.json](./config.schema.json)。
 
-### 连接与认证
+### 连接与账号信息
 
-| 字段 | 必需 | 说明 |
+| 字段 | 是否必填 | 说明 |
 | --- | --- | --- |
-| `bucket` | 是 | S3 bucket 名称。 |
-| `endpoint` | 否 | S3 兼容服务端点；AWS 官方服务可留空。可使用 `url` 或 `host` 别名。 |
-| `region` | 通常需要 | 签名区域；部分服务要求填写，即使该服务不使用真实区域名。可使用 `location` 别名。 |
-| `access_key`、`secret_key` | 否 | 静态凭据，建议成对填写；支持 `access_key_id` / `ak` 和 `secret_access_key` / `sk` 别名。两者均留空时使用 AWS SDK 默认凭据链，例如环境变量或 IAM 角色。 |
-| `session_token` | 否 | 临时凭据的 session token；可使用 `token` 别名。 |
-| `path_style` | 否 | 是否使用 path-style 寻址，默认关闭；MinIO 和部分自建网关通常需要开启。别名：`force_path_style`、`use_path_style`。 |
-| `insecure` | 否 | 跳过 TLS 证书校验，仅用于自签证书等受控环境。别名：`skip_tls_verify`。 |
-| `disable_ssl` | 否 | 使用 HTTP 而非 HTTPS。仅建议用于可信内网。别名：`plain_http`。 |
+| `bucket` | 必填 | 存储桶（Bucket）的名字。也可以写成 `bucket_name`。 |
+| `endpoint` | 可选 | 服务地址。用 AWS 官方 S3 时可以留空；用其他服务时需要填写。也可以写成 `url` 或 `host`。 |
+| `region` | 建议填写 | 区域名。留空时默认用 `us-east-1`。有些服务即使不用真实区域名也要求填写；如果用的是 AWS 其他区域的存储桶，请填写实际区域，否则可能访问失败。也可以写成 `location`。 |
+| `access_key`、`secret_key` | 可选 | 访问密钥，建议成对填写。`access_key` 也可以写成 `access_key_id` 或 `ak`；`secret_key` 也可以写成 `secret_access_key` 或 `sk`。两个都留空时，会自动尝试读取系统环境变量或运行环境的默认账号。 |
+| `session_token` | 可选 | 临时账号的令牌（Session Token）。也可以写成 `token`。 |
+| `path_style` | 可选 | 是否把存储桶名放在网址路径里（例如 `域名/桶名/文件`），默认关闭。MinIO 和很多自建服务通常需要打开。也可以写成 `force_path_style` 或 `use_path_style`。 |
+| `insecure` | 可选 | 是否跳过 HTTPS 证书检查，默认关闭。仅建议在测试环境或自签证书环境下开启。也可以写成 `skip_tls_verify`。 |
+| `disable_ssl` | 可选 | 是否改用 HTTP（不加密），默认关闭。仅建议在可信的局域网内使用。也可以写成 `plain_http`。 |
 
-如果配置了不带 scheme 的 `endpoint` 主机名，默认使用 HTTPS；设置 `disable_ssl` 后使用 HTTP。已带 `http://` 或 `https://` 的 endpoint 按原值使用。
+如果 `endpoint` 只填了域名或 IP（没写 `http://` 或 `https://`），默认走 HTTPS；打开 `disable_ssl` 后会走 HTTP。如果已经写了 `http://` 或 `https://`，就按你写的来。
 
-### 对象键前缀与传输
+### 目录前缀与上传设置
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `root` | 空 | 所有对象键使用的公共前缀。 |
-| `settings.key_prefix` | 空 | 配置后覆盖 `root`。前缀会规范化；包含 `..` 路径段或 NUL 字符的值无效。 |
-| `storage_class` | 服务端默认 | 上传时指定 S3 存储类别，例如 `STANDARD` 或 `STANDARD_IA`。 |
-| `part_size` | `0`（内部默认 16 MiB） | 分片大小，单位为字节；非零值按 S3 限制调整到 5 MiB–5 GiB。 |
-| `concurrency` | `0`（顺序上传） | 流式分片上传的并发数，上限为 16，并受 256 MiB 缓冲预算限制。 |
+| `root` | 空 | 所有文件共用的目录前缀，比如 `photos/2026`。 |
+| `settings.key_prefix` | 空 | 填了之后会覆盖 `root`。前缀会自动整理格式，不能包含 `..` 或空字符。 |
+| `storage_class` | 服务默认 | 上传时指定的存储类型（比如 `STANDARD`、`STANDARD_IA`），不填就用服务端默认设置。 |
+| `part_size` | `0`（默认 16 MiB） | 大文件切块上传时每块的大小（单位：字节）。填了非零值时，会自动限制在 5 MiB 到 5 GiB 之间。 |
+| `concurrency` | `0`（逐块上传） | 边读边传时同时上传几块。最大为 16，并且会根据内存上限（256 MiB）自动调小，避免占用过多内存。 |
 
-### 七牛服务端缩略图（可选）
+## 如何编译和打包
 
-| 字段 | 默认值 | 说明 |
-| --- | --- | --- |
-| `render_domain` | 空 | 七牛 Kodo 原生访问域名，需包含 `http://` 或 `https://`；不要填写 S3 兼容 endpoint。可使用 `render_endpoint` 别名。 |
-| `render_thumb` | 关闭 | 启用服务端缩略图。设置了 `render_domain` 且没有显式设置此项时会自动启用；显式设为 `false` 可关闭。别名：`server_thumb`。 |
-| `render_private` | `false` | 私有空间签名渲染；需要同时提供 `access_key` 和 `secret_key`。别名：`render_need_token`。 |
-| `render_ttl` | `0`（内部默认 300 秒） | 私有渲染链接的有效期，单位为秒。 |
-
-缩略图默认输出 AVIF。渲染使用七牛 Kodo 原生域名和七牛签名流程，与 S3 请求签名分开处理。
-
-## 构建与打包
-
-在仓库根目录运行对应脚本。脚本会执行项目测试、构建所选平台二进制，并生成 ZIP 发布包和 `release-assets.json` 到 `dist/`。
+在项目根目录运行对应脚本。脚本会自动跑完测试、编译对应平台的程序，并把 ZIP 安装包和清单文件 `release-assets.json` 生成到 `dist/` 目录里。
 
 Windows PowerShell：
 
@@ -75,17 +66,16 @@ Windows PowerShell：
 .\build.ps1
 ```
 
-Linux 或 macOS shell：
+Linux 或 macOS：
 
 ```bash
 ./build.sh
 ```
 
-默认构建目标是 Windows/amd64、Linux/amd64 和 Linux/arm64。PowerShell 可通过 `-Targets` 指定目标，例如：
+默认生成 Windows/amd64、Linux/amd64 和 Linux/arm64 三个安装包。在 PowerShell 里也可以用 `-Targets` 只打包指定平台，例如：
 
 ```powershell
 .\build.ps1 -Targets @('linux/amd64')
 ```
 
-打包器实现见 [cmd/pack/main.go](./cmd/pack/main.go)。
-
+打包工具代码在 [cmd/pack/main.go](./cmd/pack/main.go)。

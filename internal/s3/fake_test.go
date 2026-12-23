@@ -96,7 +96,7 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodHead && !hasKey:
 		// HeadBucket：默认桶存在即 200；headBucketStatus 非 0 时模拟
-		// 「桶不存在」的服务端行为（如七牛的 403）。
+		// 「桶不存在」的服务端行为（如部分兼容服务端的 403）。
 		if f.headBucketStatus != 0 {
 			writeS3Error(w, f.headBucketStatus, http.StatusText(f.headBucketStatus), "head bucket failed")
 			return

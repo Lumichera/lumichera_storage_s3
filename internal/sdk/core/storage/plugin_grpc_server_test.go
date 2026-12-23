@@ -314,7 +314,7 @@ func TestValidateConfigSchemaCapabilitiesAndSanitizeWireMessage(t *testing.T) {
 	require.ErrorIs(t, ValidateConfigSchemaCapabilities(1, "abc", 1, "def"), ErrUnsupported)
 	require.NoError(t, ValidateConfigSchemaCapabilities(1, "ABCDEF", 1, "abcdef"))
 
-	redacted := sanitizeWireMessage("failed with Bearer tok123.abc access_key=AKIA999 secret_key=SEC888 session_token=ST777 https://cdn.example.com/a.jpg?imageMogr2&e=1&token=AK:SIG123&X-Amz-Signature=deadbeef")
+	redacted := sanitizeWireMessage("failed with Bearer tok123.abc access_key=AKIA999 secret_key=SEC888 session_token=ST777 https://cdn.example.com/a.jpg?resize=256&e=1&token=AK:SIG123&X-Amz-Signature=deadbeef")
 	require.NotContains(t, redacted, "tok123.abc")
 	require.NotContains(t, redacted, "AKIA999")
 	require.NotContains(t, redacted, "SEC888")

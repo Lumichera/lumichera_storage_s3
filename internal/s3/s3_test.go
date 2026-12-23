@@ -329,7 +329,7 @@ func TestHealthClassifiesBucketMissing(t *testing.T) {
 		status int
 	}{
 		{name: "aws-404", status: http.StatusNotFound},
-		{name: "qiniu-403", status: http.StatusForbidden},
+		{name: "compat-403", status: http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := newFakeS3()
@@ -350,8 +350,8 @@ func TestHealthClassifiesBucketMissing(t *testing.T) {
 			if !strings.Contains(err.Error(), "does not exist") {
 				t.Fatalf("Health 错误应当指出桶不存在，得到: %v", err)
 			}
-			if !strings.Contains(err.Error(), "S3 空间名") {
-				t.Fatalf("桶不存在时应当提示核对 S3 空间名，得到: %v", err)
+			if !strings.Contains(err.Error(), "Bucket") {
+				t.Fatalf("桶不存在时应当提示核对 Bucket，得到: %v", err)
 			}
 		})
 	}

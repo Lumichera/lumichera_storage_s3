@@ -25,7 +25,7 @@ type PluginBuiltInstance struct {
 	Driver            Storage
 	MultipartStrategy *UploadStrategy
 	FragmentStrategy  *UploadStrategy
-	// AllowThumbRender 允许按实例配置细粒度决定是否向宿主公布 ThumbRenderer（如 S3 render_thumb 开关）。
+	// AllowThumbRender 允许按实例配置细粒度决定是否向宿主公布 ThumbRenderer。
 	AllowThumbRender *bool
 }
 

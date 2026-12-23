@@ -27,7 +27,6 @@ import (
 	"path"
 	"strings"
 	"sync"
-	"time"
 
 	"lumichera_storage_s3/internal/sdk/core/remote"
 	"lumichera_storage_s3/internal/sdk/core/storage"
@@ -101,31 +100,28 @@ type Config struct {
 	PartSize int64 `toml:"part_size"`
 	// Concurrency 分片上传并发数。0 使用默认 1（顺序）；非零值在流式 multipart 中按上限 16 与内存预算并发上传。
 	Concurrency int `toml:"concurrency"`
-
-	// RenderThumb 开启服务端渲染缩略图（当前仅七牛 imageMogr2 可用）。
-	//
-	// 默认关闭：它不是「开箱即用」的 —— 七牛的 S3 兼容端点只接受 AWS 签名，
-	// 渲染必须走原生 Kodo 域名，因此必须同时配置 render_domain。
-	RenderThumb bool `toml:"render_thumb"`
-	// RenderDomain 是渲染用的原生访问域名，例如
-	// https://lumicheratest.kodo-cn-south-1.qiniucs.com。
-	//
-	// 不能用 S3 兼容端点（s3.<region>.qiniucs.com）：那些端点只接受 AWS Signature，
-	// 对 ?e=&token= 形式会返回 NotSupportAnonymous / MissingSecurityElement。
-	// 可在「空间管理 → 空间概览」查看，或用区域查询接口获取 io_src.domains。
-	RenderDomain string `toml:"render_domain"`
-	// RenderPrivate 指示空间为私有，需要生成下载凭证。
-	RenderPrivate bool `toml:"render_private"`
-	// RenderTTLSeconds 是渲染 URL 的有效期（秒），留空用渲染包默认值。
-	RenderTTLSeconds int `toml:"render_ttl"`
 }
 
-// RenderTTL 返回渲染 URL 的有效期。
-func (c Config) RenderTTL() time.Duration {
-	if c.RenderTTLSeconds <= 0 {
-		return 0
+// MultipartStrategy 返回当前实例的分片上传策略参数（供插件握手回传宿主纯内存计算）。
+func (d *Driver) MultipartStrategy() *storage.UploadStrategy {
+	return &storage.UploadStrategy{
+		Algorithm:       "s3_v1",
+		DefaultPartSize: d.cfg.effectivePartSize(),
+		MinPartSize:     streamMinPart,
+		MaxPartSize:     streamMaxPart,
+		MaxParts:        streamMaxParts,
 	}
-	return time.Duration(c.RenderTTLSeconds) * time.Second
+}
+
+// DefaultMultipartStrategy 返回 S3 默认分片上传策略参数（未指定实例配置时使用）。
+func DefaultMultipartStrategy() *storage.UploadStrategy {
+	return &storage.UploadStrategy{
+		Algorithm:       "s3_v1",
+		DefaultPartSize: int64(uploadPartSize),
+		MinPartSize:     streamMinPart,
+		MaxPartSize:     streamMaxPart,
+		MaxParts:        streamMaxParts,
+	}
 }
 
 // effectivePartSize 返回按 S3 协议边界规范化后的默认分片大小（字节）。
@@ -189,11 +185,10 @@ func New(name string, opts storage.Options) (storage.Storage, error) {
 	}
 
 	return &Driver{
-		name:         name,
-		cfg:          cfg,
-		httpClient:   httpClient,
-		renderHTTP:   newRenderHTTPClient(cfg),
-		client:       client,
+		name:       name,
+		cfg:        cfg,
+		httpClient: httpClient,
+		client:     client,
 	}, nil
 }
 
@@ -202,7 +197,7 @@ func New(name string, opts storage.Options) (storage.Storage, error) {
 // 使用 awshttp.NewBuildableClient 兼容运行环境中设置的 AWS_CA_BUNDLE，
 // 并按 cfg.Insecure 真正配置 TLSClientConfig.InsecureSkipVerify。
 // 校验和只在服务端要求时才计算：v2 默认对每个请求算 CRC32，
-// MinIO、七牛、OSS、COS、R2 等兼容端点经常直接拒绝这种请求。
+// MinIO、OSS、COS、R2 等兼容端点经常直接拒绝这种请求。
 // 重试上限与 v1 的 MaxRetries(3) 对齐：首次请求再加 3 次重试。
 func newClient(cfg Config) (*s3.Client, *http.Client, error) {
 	buildable := awshttp.NewBuildableClient()
@@ -280,7 +275,6 @@ type Driver struct {
 	name       string
 	cfg        Config
 	httpClient *http.Client
-	renderHTTP *http.Client
 	client     *s3.Client
 
 	closeOnce sync.Once
@@ -294,15 +288,7 @@ func (d *Driver) Caps() storage.Caps {
 }
 
 // bucketNameHint 在「桶不存在」时追加的排查提示。
-//
-// 七牛的 S3 空间名未必等于控制台里的空间名称：空间名称全局唯一时两者相同，
-// 否则七牛会另外分配一个（带后缀的）S3 空间名。这是「空间名看着没问题、
-// 服务端却说不存在」最常见的原因，所以把它写进错误信息里。
-const bucketNameHint = "；请核对 S3 空间名——七牛的 S3 空间名未必等于控制台里的空间名称" +
-	"（空间名称全局唯一时两者相同，否则七牛会另外分配一个），可在「空间管理-空间概览」查看，" +
-	"或用 Get Service（列出该凭据下的全部空间）核对；" +
-	"另需确认端点与区域指向同一存储区域。" +
-	"参考 https://developer.qiniu.com/kodo/4088/s3-access-domainname"
+const bucketNameHint = "；请核对 S3 Bucket 名称、端点与区域配置是否一致。"
 
 // Health 通过一次桶级探测确认凭据与桶都可用。
 //
@@ -331,14 +317,11 @@ func (d *Driver) Health(ctx context.Context) error {
 	return nil
 }
 
-// Close 关闭本驱动自己的空闲连接（S3 客户端与渲染客户端）。
+// Close 关闭本驱动自己的空闲连接。
 func (d *Driver) Close() error {
 	d.closeOnce.Do(func() {
 		if d.httpClient != nil {
 			d.httpClient.CloseIdleConnections()
-		}
-		if d.renderHTTP != nil {
-			d.renderHTTP.CloseIdleConnections()
 		}
 	})
 	return nil

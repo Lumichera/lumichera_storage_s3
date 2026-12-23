@@ -65,22 +65,6 @@ func parseConfig(opts storage.Options) (Config, error) {
 		return Config{}, err
 	}
 
-	// 服务端渲染（可选能力）。
-	cfg.RenderDomain = strings.TrimSpace(firstNonEmpty(settings["render_domain"], settings["render_endpoint"]))
-	if cfg.RenderThumb, err = boolSetting(settings, "render_thumb", "server_thumb"); err != nil {
-		return Config{}, err
-	}
-	if cfg.RenderPrivate, err = boolSetting(settings, "render_private", "render_need_token"); err != nil {
-		return Config{}, err
-	}
-	if cfg.RenderTTLSeconds, err = intSetting(settings, "render_ttl"); err != nil {
-		return Config{}, err
-	}
-	// 配了域名即视为想启用：否则会出现「域名填了但没开开关」的静默无效配置。
-	if cfg.RenderDomain != "" && !renderThumbExplicitlySet(settings) {
-		cfg.RenderThumb = true
-	}
-
 	if cfg.Bucket == "" {
 		return Config{}, storage.FieldError("settings.bucket", fmt.Errorf("%w: s3 requires settings.bucket", storage.ErrInvalidRequest))
 	}
@@ -109,19 +93,6 @@ func normalizeKeyPrefix(raw string) (string, error) {
 		}
 	}
 	return strings.Join(cleaned, "/"), nil
-}
-
-// renderThumbExplicitlySet 判断用户是否显式写了 render_thumb。
-//
-// 用于区分「没写」（此时配了域名就默认开启）与「显式写了 false」
-// （用户明确不想要服务端渲染，必须尊重）。
-func renderThumbExplicitlySet(settings map[string]string) bool {
-	for _, key := range []string{"render_thumb", "server_thumb"} {
-		if _, ok := settings[key]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // flattenSettings 把任意来源的 settings 归一化为小写字符串映射。

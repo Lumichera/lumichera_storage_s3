@@ -410,16 +410,10 @@ func TestManagedS3(t *testing.T) {
 	require.Equal(t, compiled.SHA256, wantSHA)
 	require.NoError(t, storage.ValidateSessionCapabilitiesWithSchema(ctx, p1.conn, p1.token, "1", m.StorageType, 1, wantSHA))
 
-	// 5. 真实子进程数据面：双实例隔离、testconfig TTL 候选、part_size 策略、Range、空对象、渲染开关、跨进程 multipart 续传
+	// 5. 真实子进程数据面：双实例隔离、testconfig TTL 候选、part_size 策略、Range、空对象、跨进程 multipart 续传
 	fakeS3 := newProcFakeS3()
 	s3Srv := httptest.NewServer(fakeS3)
 	defer s3Srv.Close()
-
-	renderSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/avif")
-		_, _ = w.Write([]byte("PROC-AVIF"))
-	}))
-	defer renderSrv.Close()
 
 	baseSettings := func() map[string]any {
 		return map[string]any{
@@ -445,14 +439,12 @@ func TestManagedS3(t *testing.T) {
 	settingsB := baseSettings()
 	settingsB["part_size"] = int64(8 << 20)
 	settingsB["concurrency"] = 2
-	settingsB["render_domain"] = renderSrv.URL
-	settingsB["render_thumb"] = true
 	initB, err := storage.CreateInstanceGRPC(ctx, p1.conn, p1.token, storage.InstanceInitRequest{
 		Handle: "h-s3-b", DriverName: "s3-b", DriverType: "s3", Root: "root-b",
 		Settings: settingsB,
 	})
 	require.NoError(t, err)
-	require.True(t, initB.Optional.ThumbRenderer)
+	require.False(t, initB.Optional.ThumbRenderer)
 	require.Equal(t, int64(8<<20), initB.MultipartStrategy.DefaultPartSize)
 
 	cliA := storage.NewGRPCPluginClient(storage.GRPCPluginClientConfig{
@@ -500,17 +492,6 @@ func TestManagedS3(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rcB.Close())
 	require.Equal(t, []byte("from-B-longer"), gotB)
-
-	// 七牛渲染：s3-b 开启成功返回，s3-a 关闭返回 ErrThumbUnsupported
-	rcThumb, err := cliB.RenderThumb(ctx, "shared/doc.txt", 256, "avif")
-	require.NoError(t, err)
-	thumbBytes, err := io.ReadAll(rcThumb)
-	require.NoError(t, err)
-	require.NoError(t, rcThumb.Close())
-	require.Equal(t, []byte("PROC-AVIF"), thumbBytes)
-
-	_, err = cliA.RenderThumb(ctx, "shared/doc.txt", 256, "avif")
-	require.ErrorIs(t, err, storage.ErrThumbUnsupported)
 
 	// Multipart 上传 part 1 后关闭实例与进程 p1，在新子进程 p2 恢复同一 uploadID 完成上传
 	uploadID, err := cliB.CreateMultipart(ctx, "resume/video.bin")

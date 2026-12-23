@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"lumichera_storage_s3/internal/sdk/core/storage"
@@ -31,16 +29,13 @@ func initS3PluginProxy(t *testing.T, opts storage.Options) (storage.Storage, *pl
 				if err != nil {
 					return storage.PluginBuiltInstance{}, err
 				}
-				allowRender := false
 				strategy := DefaultMultipartStrategy()
 				if typed, ok := d.(*Driver); ok {
-					allowRender = typed.RenderThumbEnabled()
 					strategy = typed.MultipartStrategy()
 				}
 				return storage.PluginBuiltInstance{
 					Driver:            d,
 					MultipartStrategy: strategy,
-					AllowThumbRender:  &allowRender,
 				}, nil
 			},
 		},
@@ -48,7 +43,7 @@ func initS3PluginProxy(t *testing.T, opts storage.Options) (storage.Storage, *pl
 	conn := srv.Dial(t)
 	initResp, err := storage.CreateInstanceGRPC(context.Background(), conn, srv.Token, storage.InstanceInitRequest{
 		Handle:     "s3-h1",
-		DriverName: "qiniu",
+		DriverName: "s3",
 		DriverType: DriverType,
 		Root:       opts.Root,
 		Settings:   opts.Settings,
@@ -56,7 +51,7 @@ func initS3PluginProxy(t *testing.T, opts storage.Options) (storage.Storage, *pl
 	require.NoError(t, err)
 
 	core := storage.NewPluginProxyCore(storage.PluginProxyConfig{
-		DriverName:        "qiniu",
+		DriverName:        "s3",
 		DriverType:        DriverType,
 		PluginID:          srv.PluginID,
 		Endpoint:          storage.PluginSessionEndpoint{InstanceHandle: initResp.Handle},
@@ -68,7 +63,7 @@ func initS3PluginProxy(t *testing.T, opts storage.Options) (storage.Storage, *pl
 			Conn:         conn,
 			SessionToken: srv.Token,
 			Handle:       initResp.Handle,
-			DriverName:   "qiniu",
+			DriverName:   "s3",
 			Caps:         initResp.Caps,
 			Optional:     initResp.Optional,
 			Multipart:    initResp.MultipartStrategy,
@@ -88,7 +83,7 @@ func TestS3PluginMultipartResumeAcrossSwitchAndRestart(t *testing.T) {
 	opts.Root = "lumichera/prefix"
 
 	// 1. Static S3 driver creates multipart session and uploads part 1.
-	staticRaw, err := New("qiniu", opts)
+	staticRaw, err := New("s3", opts)
 	require.NoError(t, err)
 	staticMP := staticRaw.(storage.MultipartUploader)
 
@@ -150,59 +145,4 @@ func TestS3PluginMultipartResumeAcrossSwitchAndRestart(t *testing.T) {
 	require.NoError(t, mp2.AbortMultipart(ctx, "files/abort.bin", abortID))
 	_, err = mp2.ListMultipartParts(ctx, "files/abort.bin", abortID)
 	require.ErrorIs(t, err, storage.ErrUploadSessionGone)
-}
-
-func TestS3QiniuRenderPreflightWithRootPrefixAndDisabledFallback(t *testing.T) {
-	ctx := context.Background()
-	render := newRenderServer(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/avif")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("QINIU-AVIF"))
-	})
-	renderSrv := httptest.NewServer(render)
-	defer renderSrv.Close()
-
-	_, fake := startFakeS3(t)
-	s3Srv := httptestServerFor(fake)
-	defer s3Srv.Close()
-
-	opts := renderOptions(s3Srv.URL, renderSrv.URL)
-	opts.Root = "tenant/photos"
-
-	proxy, srv := initS3PluginProxy(t, opts)
-	defer srv.Close()
-
-	target := storage.Target{Driver: proxy, Dir: "album"}
-	require.True(t, target.SupportsThumbRender())
-
-	// 1. Upload a > 20MB object via plugin proxy under the prefixed key ("tenant/photos/album/huge.jpg").
-	// Prior bug double-prefixed "tenant/photos/tenant/photos/album/huge.jpg" so Stat returned 404 and failed to block!
-	hugePayload := make([]byte, syncRenderMaxSize+1)
-	require.NoError(t, proxy.Put(ctx, "album/huge.jpg", bytes.NewReader(hugePayload), int64(len(hugePayload))))
-	require.NoError(t, proxy.Put(ctx, "album/small.jpg", bytes.NewReader([]byte("small-image-bytes")), 17))
-
-	_, err := target.RenderThumb(ctx, "album/huge.jpg", 400, "avif")
-	require.ErrorIs(t, err, storage.ErrThumbTooLarge)
-	require.ErrorIs(t, err, ErrThumbTooLarge)
-	require.Equal(t, int32(0), render.calls.Load(), "oversized object under root prefix must be blocked before calling Qiniu render endpoint")
-
-	// 2. Small object renders cleanly with single-prefixed key.
-	rc, err := target.RenderThumb(ctx, "album/small.jpg", 400, "avif")
-	require.NoError(t, err)
-	rendered, err := io.ReadAll(rc)
-	require.NoError(t, err)
-	require.NoError(t, rc.Close())
-	require.Equal(t, "QINIU-AVIF", string(rendered))
-	require.Equal(t, int32(1), render.calls.Load())
-
-	// 3. When render_thumb=false, plugin does NOT expose ThumbRenderer -> Target falls back to local generation with zero RPC!
-	disabledOpts := newOptionsForFake(s3Srv.URL)
-	disabledOpts.Root = "tenant/photos"
-	disabledProxy, srv2 := initS3PluginProxy(t, disabledOpts)
-	defer srv2.Close()
-
-	disabledTarget := storage.Target{Driver: disabledProxy, Dir: "album"}
-	require.False(t, disabledTarget.SupportsThumbRender())
-	_, err = disabledTarget.RenderThumb(ctx, "album/small.jpg", 400, "avif")
-	require.ErrorIs(t, err, storage.ErrThumbUnsupported)
 }

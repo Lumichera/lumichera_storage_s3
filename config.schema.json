@@ -24,13 +24,6 @@
       "label": "上传与传输",
       "label_i18n": "storage.schema.group.transfer",
       "order": 20
-    },
-    {
-      "id": "render",
-      "label": "服务端缩略图渲染",
-      "label_i18n": "storage.schema.group.render",
-      "order": 30,
-      "collapsible": true
     }
   ],
   "fields": [
@@ -204,68 +197,6 @@
         "widget": "number",
         "label": "并发分片数",
         "description": "0 或留空默认 1（顺序上传）；非零值在流式分片上传时启用并发（上限 16，并受单次 256 MiB 内存预算保护）。"
-      }
-    },
-    {
-      "key": "render_domain",
-      "aliases": ["render_endpoint"],
-      "type": "string",
-      "validation": {
-        "max_length": 512
-      },
-      "ui": {
-        "group": "render",
-        "order": 10,
-        "widget": "text",
-        "label": "渲染域名"
-      }
-    },
-    {
-      "key": "render_thumb",
-      "aliases": ["server_thumb"],
-      "type": "boolean",
-      "ui": {
-        "group": "render",
-        "order": 20,
-        "widget": "switch",
-        "label": "启用服务端缩略图",
-        "visible_when": {
-          "field": "render_domain",
-          "not_empty": true
-        }
-      }
-    },
-    {
-      "key": "render_private",
-      "aliases": ["render_need_token"],
-      "type": "boolean",
-      "default": false,
-      "ui": {
-        "group": "render",
-        "order": 30,
-        "widget": "switch",
-        "label": "私有空间签名渲染",
-        "visible_when": {
-          "field": "render_domain",
-          "not_empty": true
-        }
-      }
-    },
-    {
-      "key": "render_ttl",
-      "type": "integer",
-      "validation": {
-        "min": 0
-      },
-      "ui": {
-        "group": "render",
-        "order": 40,
-        "widget": "number",
-        "label": "渲染链接有效期（秒）",
-        "visible_when": {
-          "field": "render_domain",
-          "not_empty": true
-        }
       }
     }
   ]
