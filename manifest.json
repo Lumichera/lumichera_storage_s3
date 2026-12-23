@@ -8,6 +8,7 @@
   "author": "Lumichera",
   "homepage": "https://github.com/Lumichera/lumichera_storage_s3",
   "description": "Managed S3-compatible storage driver plugin with Qiniu imageMogr2 server-side thumbnail rendering.",
+  "icon": "icon.png",
   "protocol_version": "1",
   "storage_protocol_version": "1",
   "storage_type": "s3",
