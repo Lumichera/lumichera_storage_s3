@@ -1,0 +1,184 @@
+# Local SDK modifications relative to lumichera_service 1.5.0 host baseline
+# Host baseline commit: d0efaf88bb57542250f035024adc14a1b4bdba30 (2026-12-10) + host working-tree schema enforcement
+# Recorded: 2026-12-23
+# Note: Import path localization (lumichera_service/... -> lumichera_storage_s3/internal/sdk/...) is omitted below.
+
+--- a/core/storage/plugin_grpc_server.go
++++ b/core/storage/plugin_grpc_server.go
+@@ -382,7 +382,8 @@
+ 	if opErr != nil {
+-		if reader.count > 0 {
++		// 驱动已经被调用；即使尚未交付字节，流帧违约也发生在驱动调用之后，远端可能已有副作用。
++		if reader.count > 0 || reader.invalidFrame {
+ 			return PluginStatusError(errors.Join(opErr, ErrPostCommit, ErrSideEffectUncertain))
+ 		}
+ 		return PluginStatusError(opErr)
+@@ -399,6 +400,8 @@
+ 	done   bool
+ 	limit  int64
+ 	count  int64
++	// invalidFrame 标记 reader 自身因客户端流帧违约（短发/重复 header）产生的错误。
++	invalidFrame bool
+ }
+ 
+ func (r *putObjectReader) Read(p []byte) (int, error) {
+@@ -412,6 +415,11 @@
+ 		if err != nil {
+ 			if errors.Is(err, io.EOF) {
+ 				r.done = true
++				if r.limit >= 0 && r.count < r.limit {
++					r.err = fmt.Errorf("%w: client ended after %d of %d declared bytes", ErrInvalidRequest, r.count, r.limit)
++					r.invalidFrame = true
++					return 0, r.err
++				}
+ 				return 0, io.EOF
+ 			}
+ 			r.err = normalizeStreamReadError(r.stream.Context(), err)
+@@ -419,6 +427,7 @@
+ 		}
+ 		if msg.GetHeader() != nil {
+ 			r.err = fmt.Errorf("%w: duplicate header frame", ErrInvalidRequest)
++			r.invalidFrame = true
+ 			return 0, r.err
+ 		}
+ 		r.buf = msg.GetChunk()
+@@ -718,7 +727,7 @@
+ 	etag, opErr := mp.UploadMultipartPart(stream.Context(), hdr.GetKey(), hdr.GetUploadId(), hdr.GetPartNumber(), reader, size)
+ 	if opErr != nil {
+-		if reader.count > 0 {
++		if reader.count > 0 || reader.invalidFrame {
+ 			return PluginStatusError(errors.Join(opErr, ErrPostCommit, ErrSideEffectUncertain))
+ 		}
+ 		return PluginStatusError(opErr)
+@@ -734,6 +743,8 @@
+ 	done   bool
+ 	limit  int64
+ 	count  int64
++	// invalidFrame 标记 reader 自身因客户端流帧违约（短发/重复 header）产生的错误。
++	invalidFrame bool
+ }
+ 
+ func (r *uploadPartReader) Read(p []byte) (int, error) {
+@@ -747,6 +758,11 @@
+ 		if err != nil {
+ 			if errors.Is(err, io.EOF) {
+ 				r.done = true
++				if r.limit >= 0 && r.count < r.limit {
++					r.err = fmt.Errorf("%w: client ended after %d of %d declared bytes", ErrInvalidRequest, r.count, r.limit)
++					r.invalidFrame = true
++					return 0, r.err
++				}
+ 				return 0, io.EOF
+ 			}
+ 			r.err = normalizeStreamReadError(r.stream.Context(), err)
+@@ -754,6 +770,7 @@
+ 		}
+ 		if msg.GetHeader() != nil {
+ 			r.err = fmt.Errorf("%w: duplicate header frame", ErrInvalidRequest)
++			r.invalidFrame = true
+ 			return 0, r.err
+ 		}
+ 		r.buf = msg.GetChunk()
+
+--- a/core/storage/plugin_protocol.go
++++ b/core/storage/plugin_protocol.go
+@@ -6,6 +6,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
++	"regexp"
+ 	"strings"
+@@ -324,8 +325,19 @@
+ 	}
+ }
+ 
++var (
++	wireBearerPattern   = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
++	wireSecretKVPattern = regexp.MustCompile(`(?i)\b(access_token|refresh_token|client_secret|callback_token|session_token|access_key|access_key_id|secret_key|secret_access_key|x-amz-signature|x-amz-security-token|x-amz-credential)\s*[:=]\s*[^\s&,"']+`)
++	wireQueryTokPattern = regexp.MustCompile(`(?i)([?&]token=)[^\s&,"']+`)
++)
++
+ func sanitizeWireMessage(msg string) string {
+ 	msg = strings.TrimSpace(msg)
++	if msg != "" {
++		msg = wireBearerPattern.ReplaceAllString(msg, "Bearer [REDACTED]")
++		msg = wireSecretKVPattern.ReplaceAllString(msg, "$1=[REDACTED]")
++		msg = wireQueryTokPattern.ReplaceAllString(msg, "${1}[REDACTED]")
++	}
+ 	const maxLen = 512
+ 	if len(msg) > maxLen {
+ 		msg = msg[:maxLen]
+
+--- a/core/storage/plugin_oauth_provider.go
++++ b/core/storage/plugin_oauth_provider.go
+@@ -3,12 +3,11 @@
+ import (
+ 	"context"
++	"fmt"
+ 
+ 	"lumichera_storage_s3/internal/sdk/core/plugintransport"
+ 	storagev1 "lumichera_storage_s3/internal/sdk/proto/plugin/storage/v1"
+ 
+ 	"google.golang.org/grpc"
+-	"google.golang.org/grpc/codes"
+-	"google.golang.org/grpc/status"
+ )
+@@ -78,46 +77,46 @@
+ func (s *GRPCPluginServer) BuildAuthorizeURL(ctx context.Context, req *storagev1.BuildAuthorizeURLRequest) (*storagev1.AuthorizeURLResult, error) {
+ 	if s.cfg.OAuthProviderHandler == nil {
+-		return nil, status.Error(codes.Unimplemented, "oauth provider is not implemented by this plugin")
++		return nil, PluginStatusError(ErrUnsupported)
+ 	}
+ 	settings, err := SettingsFromWire(req.GetSettings())
+ 	if err != nil {
+-		return nil, err
++		return nil, PluginStatusError(fmt.Errorf("%w: %v", ErrInvalidRequest, err))
+ 	}
+ 	url, providerState, err := s.cfg.OAuthProviderHandler.BuildAuthorizeURL(req.GetDriverType(), settings, req.GetRedirectUri(), req.GetState())
+ 	if err != nil {
+-		return nil, err
++		return nil, PluginStatusError(err)
+ 	}
+ 	return &storagev1.AuthorizeURLResult{Url: url, ProviderState: providerState}, nil
+ }
+ 
+ func (s *GRPCPluginServer) ExchangeCode(ctx context.Context, req *storagev1.ExchangeCodeRequest) (*storagev1.TokenSnapshot, error) {
+ 	if s.cfg.OAuthProviderHandler == nil {
+-		return nil, status.Error(codes.Unimplemented, "oauth provider is not implemented by this plugin")
++		return nil, PluginStatusError(ErrUnsupported)
+ 	}
+ 	settings, err := SettingsFromWire(req.GetSettings())
+ 	if err != nil {
+-		return nil, err
++		return nil, PluginStatusError(fmt.Errorf("%w: %v", ErrInvalidRequest, err))
+ 	}
+ 	tok, err := s.cfg.OAuthProviderHandler.ExchangeCode(req.GetDriverType(), settings, req.GetCode(), req.GetRedirectUri(), req.GetProviderState())
+ 	if err != nil {
+-		return nil, err
++		return nil, PluginStatusError(err)
+ 	}
+ 	return tokenToWire(tok), nil
+ }
+ 
+ func (s *GRPCPluginServer) RefreshToken(ctx context.Context, req *storagev1.RefreshTokenRequest) (*storagev1.TokenSnapshot, error) {
+ 	if s.cfg.OAuthProviderHandler == nil {
+-		return nil, status.Error(codes.Unimplemented, "oauth provider is not implemented by this plugin")
++		return nil, PluginStatusError(ErrUnsupported)
+ 	}
+ 	settings, err := SettingsFromWire(req.GetSettings())
+ 	if err != nil {
+-		return nil, err
++		return nil, PluginStatusError(fmt.Errorf("%w: %v", ErrInvalidRequest, err))
+ 	}
+ 	tok, err := s.cfg.OAuthProviderHandler.RefreshToken(req.GetDriverType(), settings, req.GetRefreshToken())
+ 	if err != nil {
+-		return nil, err
++		return nil, PluginStatusError(err)
+ 	}
+ 	return tokenToWire(tok), nil
+ }
+
+--- a/core/storage/plugin_session_validate.go
++++ b/core/storage/plugin_session_validate.go
+# Aligned ValidateConfigSchemaCapabilities with host working tree (rejects wantVersion == 0 with ErrInvalidRequest).
+# Local regression test file added: internal/sdk/core/storage/plugin_grpc_server_test.go

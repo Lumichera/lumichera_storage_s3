@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "lumichera_storage_s3",
+  "kind": "expand",
+  "type": "Storage",
+  "name": "S3 & Qiniu Render Storage Driver",
+  "version": "1.0.0",
+  "author": "Lumichera",
+  "homepage": "https://github.com/Lumichera/lumichera_storage_s3",
+  "description": "Managed S3-compatible storage driver plugin with Qiniu imageMogr2 server-side thumbnail rendering.",
+  "protocol_version": "1",
+  "storage_protocol_version": "1",
+  "storage_type": "s3",
+  "config_schema": "config.schema.json",
+  "mode": "managed",
+  "compatibility": {
+    "os": [
+      "windows",
+      "linux"
+    ],
+    "arch": [
+      "amd64",
+      "arm64"
+    ],
+    "min_service_version": "1.5.0"
+  },
+  "health": {
+    "interval_sec": 15,
+    "timeout_sec": 5,
+    "ready_timeout_sec": 30
+  },
+  "runtime": {
+    "env_type": "binary",
+    "command": "storage-plugin-s3",
+    "args": [
+      "--port",
+      "${PORT}",
+      "--bootstrap-stdin"
+    ],
+    "check_args": [
+      "--check"
+    ],
+    "required_files": [
+      "storage-plugin-s3",
+      "config.schema.json"
+    ],
+    "auto_start": true
+  },
+  "transport": {
+    "protocol": "grpc",
+    "version": "1",
+    "security": "mtls"
+  }
+}

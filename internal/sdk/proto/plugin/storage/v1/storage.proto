@@ -1,0 +1,501 @@
+syntax = "proto3";
+
+package lumichera.plugin.storage.v1;
+
+import "plugin/common/v1/common.proto";
+
+option go_package = "lumichera_service/proto/plugin/storage/v1;storagev1";
+
+// ---------------------------------------------------------------------------
+// 公共数据结构
+// ---------------------------------------------------------------------------
+
+// Caps 是驱动的静态能力集合，仅用于预览；实例实际能力以 CreateInstance 返回为准。
+message Caps {
+  bool range_read = 1;
+  bool append = 2;
+  bool atomic_move = 3;
+  bool local_path = 4;
+}
+
+// OptionalCapabilities 是实例握手确认的可选能力集合。
+message OptionalCapabilities {
+  bool stream_putter = 1;
+  bool multipart_uploader = 2;
+  bool fragment_uploader = 3;
+  bool thumb_renderer = 4;
+  bool sizer = 5;
+}
+
+// UploadStrategy 是宿主侧纯内存计算分片大小的参数。
+message UploadStrategy {
+  string algorithm = 1;
+  int64 simple_upload_max_size = 2;
+  int64 default_part_size = 3;
+  int64 min_part_size = 4;
+  int64 max_part_size = 5;
+  int64 alignment = 6;
+  int64 max_parts = 7;
+}
+
+// ExplicitNull 表示配置中的显式空值，与未设置严格区分。
+enum ExplicitNull {
+  EXPLICIT_NULL_UNSPECIFIED = 0;
+  EXPLICIT_NULL_VALUE = 1;
+}
+
+message ConfigList {
+  repeated ConfigValue values = 1;
+}
+
+message ConfigMap {
+  map<string, ConfigValue> values = 1;
+}
+
+// ConfigValue 是递归配置值，保留字符串、布尔、有符号 64 位整数、双精度浮点、
+// 列表、字典及显式空值，避免 int64 统一转双精度丢精度。
+message ConfigValue {
+  oneof kind {
+    string string_value = 1;
+    bool bool_value = 2;
+    int64 int_value = 3;
+    double double_value = 4;
+    ConfigList list_value = 5;
+    ConfigMap map_value = 6;
+    ExplicitNull null_value = 7;
+  }
+}
+
+message ObjectInfo {
+  string key = 1;
+  int64 size = 2;
+  int64 mod_time_unix = 3;
+  string etag = 4;
+}
+
+message UploadPart {
+  int64 number = 1;
+  string etag = 2;
+  int64 size = 3;
+}
+
+message TokenSnapshot {
+  string access_token = 1;
+  string refresh_token = 2;
+  int32 expires_in = 3;
+  int32 ext_expires_in = 4;
+  reserved 5;
+  reserved "scope";
+  string token_type = 6;
+  int64 acquired_at_unix = 7;
+  map<string, string> extra = 8;
+}
+
+// ---------------------------------------------------------------------------
+// StorageInstance
+// ---------------------------------------------------------------------------
+
+message GetCapabilitiesRequest {}
+
+message GetCapabilitiesResponse {
+  string plugin_id = 1;
+  string version = 2;
+  string storage_protocol_version = 3;
+  reserved 4, 5;
+  reserved "drivers", "driver_caps";
+  // 预留配置 Schema 摘要，取代原 HTTP 扩展位。
+  uint32 config_schema_version = 6;
+  string config_schema_sha256 = 7;
+  string storage_type = 8;
+  Caps caps = 9;
+  bool oauth_provider = 10;
+}
+
+// OAuthCallbackLease 是宿主下发给正式实例的回调租约。
+// 临时实例（ephemeral=true）不得获得租约。
+message OAuthCallbackLease {
+  string callback_token = 1;
+  uint64 auth_generation = 2;
+  uint64 token_version = 3;
+  lumichera.plugin.common.v1.CallbackEndpoint endpoint = 4;
+}
+
+message CreateInstanceRequest {
+  string instance_handle = 1;
+  string driver_name = 2;
+  string driver_type = 3;
+  string root = 4;
+  map<string, ConfigValue> settings = 5;
+  uint64 binding_generation = 6;
+  uint64 runtime_generation = 7;
+  bool ephemeral = 8;
+  // ttl_seconds 仅对临时实例生效，缺省 60 秒。
+  int32 ttl_seconds = 9;
+  OAuthCallbackLease oauth_callback = 10;
+}
+
+message CreateInstanceResponse {
+  string instance_handle = 1;
+  string driver_type = 2;
+  Caps caps = 3;
+  OptionalCapabilities optional = 4;
+  UploadStrategy multipart_strategy = 5;
+  UploadStrategy fragment_strategy = 6;
+}
+
+message CloseInstanceRequest {
+  string instance_handle = 1;
+}
+
+message CloseInstanceResponse {}
+
+message CheckInstanceRequest {
+  string instance_handle = 1;
+}
+
+message CheckInstanceResponse {}
+
+service StorageInstance {
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+  rpc CreateInstance(CreateInstanceRequest) returns (CreateInstanceResponse);
+  rpc CloseInstance(CloseInstanceRequest) returns (CloseInstanceResponse);
+  rpc CheckInstance(CheckInstanceRequest) returns (CheckInstanceResponse);
+}
+
+// ---------------------------------------------------------------------------
+// StorageObject
+// ---------------------------------------------------------------------------
+
+enum PutMode {
+  PUT_MODE_UNSPECIFIED = 0;
+  PUT_MODE_PUT = 1;
+  PUT_MODE_PUT_STREAM = 2;
+}
+
+message PutObjectHeader {
+  string instance_handle = 1;
+  string key = 2;
+  PutMode mode = 3;
+  // size 缺省表示未知长度；显式 0 表示空对象。
+  optional int64 size = 4;
+}
+
+// PutObjectRequest 首帧必须是 header，后续仅允许 chunk，由客户端半关闭结束。
+message PutObjectRequest {
+  oneof frame {
+    PutObjectHeader header = 1;
+    bytes chunk = 2;
+  }
+}
+
+message PutObjectResponse {
+  int64 size = 1;
+}
+
+message GetObjectRequest {
+  string instance_handle = 1;
+  string key = 2;
+  // offset < 0 表示从头读取；length <= 0 表示读取到末尾。
+  int64 offset = 3;
+  int64 length = 4;
+}
+
+message GetObjectHeader {
+  int64 size = 1;
+  int64 mod_time_unix = 2;
+  string etag = 3;
+  // content_type 仅缩略图流填写。
+  string content_type = 4;
+}
+
+// GetObjectResponse 首帧固定为 header（空对象也先发 header），后续为字节块。
+message GetObjectResponse {
+  oneof frame {
+    GetObjectHeader header = 1;
+    bytes chunk = 2;
+  }
+}
+
+message StatObjectRequest {
+  string instance_handle = 1;
+  string key = 2;
+}
+
+message StatObjectResponse {
+  ObjectInfo info = 1;
+}
+
+message ExistsObjectRequest {
+  string instance_handle = 1;
+  string key = 2;
+}
+
+message ExistsObjectResponse {
+  bool exists = 1;
+}
+
+message SizeObjectRequest {
+  string instance_handle = 1;
+  string key = 2;
+}
+
+message SizeObjectResponse {
+  int64 size = 1;
+}
+
+message DeleteObjectRequest {
+  string instance_handle = 1;
+  string key = 2;
+}
+
+message DeleteObjectResponse {}
+
+message RenderThumbnailRequest {
+  string instance_handle = 1;
+  string key = 2;
+  int32 width = 3;
+  string format = 4;
+}
+
+service StorageObject {
+  rpc PutObject(stream PutObjectRequest) returns (PutObjectResponse);
+  rpc GetObject(GetObjectRequest) returns (stream GetObjectResponse);
+  rpc Stat(StatObjectRequest) returns (StatObjectResponse);
+  rpc Exists(ExistsObjectRequest) returns (ExistsObjectResponse);
+  rpc Size(SizeObjectRequest) returns (SizeObjectResponse);
+  rpc DeleteObject(DeleteObjectRequest) returns (DeleteObjectResponse);
+  rpc RenderThumbnail(RenderThumbnailRequest) returns (stream GetObjectResponse);
+}
+
+// ---------------------------------------------------------------------------
+// StorageMultipart
+// ---------------------------------------------------------------------------
+
+message CreateMultipartRequest {
+  string instance_handle = 1;
+  string key = 2;
+}
+
+message CreateMultipartResponse {
+  string upload_id = 1;
+}
+
+message UploadPartHeader {
+  string instance_handle = 1;
+  string key = 2;
+  string upload_id = 3;
+  int64 part_number = 4;
+  // size 缺省表示未知长度。
+  optional int64 size = 5;
+}
+
+message UploadPartRequest {
+  oneof frame {
+    UploadPartHeader header = 1;
+    bytes chunk = 2;
+  }
+}
+
+message UploadPartResponse {
+  string etag = 1;
+}
+
+message ListPartsRequest {
+  string instance_handle = 1;
+  string key = 2;
+  string upload_id = 3;
+}
+
+message ListPartsResponse {
+  repeated UploadPart parts = 1;
+}
+
+message CompleteMultipartRequest {
+  string instance_handle = 1;
+  string key = 2;
+  string upload_id = 3;
+  repeated UploadPart parts = 4;
+}
+
+message CompleteMultipartResponse {}
+
+message AbortMultipartRequest {
+  string instance_handle = 1;
+  string key = 2;
+  string upload_id = 3;
+}
+
+message AbortMultipartResponse {}
+
+service StorageMultipart {
+  rpc CreateMultipart(CreateMultipartRequest) returns (CreateMultipartResponse);
+  rpc UploadPart(stream UploadPartRequest) returns (UploadPartResponse);
+  rpc ListParts(ListPartsRequest) returns (ListPartsResponse);
+  rpc CompleteMultipart(CompleteMultipartRequest) returns (CompleteMultipartResponse);
+  rpc AbortMultipart(AbortMultipartRequest) returns (AbortMultipartResponse);
+}
+
+// ---------------------------------------------------------------------------
+// StorageFragment
+// ---------------------------------------------------------------------------
+
+message CreateFragmentRequest {
+  string instance_handle = 1;
+  string key = 2;
+}
+
+message CreateFragmentResponse {
+  string upload_url = 1;
+  int64 expire_unix = 2;
+}
+
+message QueryFragmentOffsetRequest {
+  string instance_handle = 1;
+  string upload_url = 2;
+}
+
+message QueryFragmentOffsetResponse {
+  int64 next = 1;
+  int64 expire_unix = 2;
+}
+
+message UploadRangeHeader {
+  string instance_handle = 1;
+  string upload_url = 2;
+  int64 start = 3;
+  int64 end = 4;
+  int64 total = 5;
+}
+
+message UploadRangeRequest {
+  oneof frame {
+    UploadRangeHeader header = 1;
+    bytes chunk = 2;
+  }
+}
+
+message UploadRangeResponse {
+  bool done = 1;
+  int64 expire_unix = 2;
+}
+
+message AbortFragmentRequest {
+  string instance_handle = 1;
+  string upload_url = 2;
+}
+
+message AbortFragmentResponse {}
+
+service StorageFragment {
+  rpc CreateFragment(CreateFragmentRequest) returns (CreateFragmentResponse);
+  rpc QueryOffset(QueryFragmentOffsetRequest) returns (QueryFragmentOffsetResponse);
+  rpc UploadRange(stream UploadRangeRequest) returns (UploadRangeResponse);
+  rpc AbortFragment(AbortFragmentRequest) returns (AbortFragmentResponse);
+}
+
+// ---------------------------------------------------------------------------
+// StorageOAuth：宿主向插件推送重新授权或清除事件
+// ---------------------------------------------------------------------------
+
+enum OAuthUpdateAction {
+  OAUTH_UPDATE_ACTION_UNSPECIFIED = 0;
+  OAUTH_UPDATE_ACTION_REFRESH = 1;
+  OAUTH_UPDATE_ACTION_CLEAR = 2;
+}
+
+message PushTokenUpdateRequest {
+  string instance_handle = 1;
+  OAuthUpdateAction action = 2;
+  uint64 auth_generation = 3;
+  uint64 token_version = 4;
+  TokenSnapshot token = 5;
+}
+
+message PushTokenUpdateResponse {}
+
+service StorageOAuth {
+  rpc PushTokenUpdate(PushTokenUpdateRequest) returns (PushTokenUpdateResponse);
+}
+
+// ---------------------------------------------------------------------------
+// HostOAuth：插件向宿主反向写回令牌与只读轮换验证
+// ---------------------------------------------------------------------------
+
+message PersistTokenRequest {
+  string plugin_id = 1;
+  uint64 runtime_generation = 2;
+  string instance_handle = 3;
+  string driver_name = 4;
+  uint64 binding_generation = 5;
+  uint64 auth_generation = 6;
+  uint64 token_version = 7;
+  string update_id = 8;
+  string callback_token = 9;
+  TokenSnapshot token = 10;
+}
+
+message PersistTokenResponse {
+  bool accepted = 1;
+  uint64 token_version = 2;
+}
+
+// CallbackVerifyScope 区分插件会话轮换与共享回调服务端轮换。
+enum CallbackVerifyScope {
+  CALLBACK_VERIFY_SCOPE_UNSPECIFIED = 0;
+  CALLBACK_VERIFY_SCOPE_PLUGIN_SESSION = 1;
+  CALLBACK_VERIFY_SCOPE_CALLBACK_SERVER = 2;
+}
+
+message VerifyCallbackRequest {
+  string rotation_id = 1;
+  uint64 target_generation = 2;
+  CallbackVerifyScope scope = 3;
+}
+
+message VerifyCallbackResponse {
+  bool verified = 1;
+  string rotation_id = 2;
+  uint64 target_generation = 3;
+  string message = 4;
+}
+
+service HostOAuth {
+  rpc PersistToken(PersistTokenRequest) returns (PersistTokenResponse);
+  rpc VerifyCallback(VerifyCallbackRequest) returns (VerifyCallbackResponse);
+}
+
+// ---------------------------------------------------------------------------
+// StorageOAuthProvider：可选插件 provider RPC，用于无实例场景生成授权 URL、换码与刷新
+// ---------------------------------------------------------------------------
+
+message BuildAuthorizeURLRequest {
+  string driver_type = 1;
+  map<string, ConfigValue> settings = 2;
+  string redirect_uri = 3;
+  string state = 4;
+}
+
+message AuthorizeURLResult {
+  string url = 1;
+  string provider_state = 2;
+}
+
+message ExchangeCodeRequest {
+  string driver_type = 1;
+  map<string, ConfigValue> settings = 2;
+  string code = 3;
+  string redirect_uri = 4;
+  string provider_state = 5;
+}
+
+message RefreshTokenRequest {
+  string driver_type = 1;
+  map<string, ConfigValue> settings = 2;
+  string refresh_token = 3;
+}
+
+service StorageOAuthProvider {
+  rpc BuildAuthorizeURL(BuildAuthorizeURLRequest) returns (AuthorizeURLResult);
+  rpc ExchangeCode(ExchangeCodeRequest) returns (TokenSnapshot);
+  rpc RefreshToken(RefreshTokenRequest) returns (TokenSnapshot);
+}

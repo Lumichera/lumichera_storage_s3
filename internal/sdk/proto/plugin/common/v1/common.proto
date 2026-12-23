@@ -1,0 +1,227 @@
+syntax = "proto3";
+
+package lumichera.plugin.common.v1;
+
+option go_package = "lumichera_service/proto/plugin/common/v1;commonv1";
+
+// ---------------------------------------------------------------------------
+// 业务错误模型
+// ---------------------------------------------------------------------------
+
+// ErrorReason 是稳定的业务错误原因，宿主据此还原 errors.Is 语义。
+// 零值表示未指定，禁止作为有效业务原因下发。
+enum ErrorReason {
+  ERROR_REASON_UNSPECIFIED = 0;
+  ERROR_REASON_NOT_EXIST = 1;
+  ERROR_REASON_INSTANCE_NOT_FOUND = 2;
+  ERROR_REASON_UPLOAD_SESSION_GONE = 3;
+  ERROR_REASON_PENDING_AUTH = 4;
+  ERROR_REASON_UNSUPPORTED = 5;
+  ERROR_REASON_THUMB_UNSUPPORTED = 6;
+  ERROR_REASON_THUMB_TOO_LARGE = 7;
+  ERROR_REASON_INVALID_ARGUMENT = 8;
+  ERROR_REASON_CONFLICT = 9;
+  ERROR_REASON_UNAUTHORIZED = 10;
+  ERROR_REASON_CLOSED = 11;
+  ERROR_REASON_BACKEND_UNREACHABLE = 12;
+  ERROR_REASON_CANCELED = 13;
+  ERROR_REASON_DEADLINE_EXCEEDED = 14;
+  ERROR_REASON_INTERNAL = 15;
+}
+
+// ExecutionStage 标注错误发生在调用驱动之前还是之后。
+// AFTER_DRIVER 且 side_effect_uncertain 时宿主不得推定远端写入未执行。
+enum ExecutionStage {
+  EXECUTION_STAGE_UNSPECIFIED = 0;
+  EXECUTION_STAGE_BEFORE_DRIVER = 1;
+  EXECUTION_STAGE_AFTER_DRIVER = 2;
+}
+
+// PluginError 作为 gRPC Status 详情携带，禁止依赖解析错误字符串。
+message PluginError {
+  ErrorReason reason = 1;
+  // message 是脱敏摘要，可直接展示，禁止包含密钥、令牌、签名 URL 或配置正文。
+  string message = 2;
+  ExecutionStage stage = 3;
+  // side_effect_uncertain 表示流式写入可能已在远端产生副作用。
+  bool side_effect_uncertain = 4;
+  // field 指向配置或请求中的具体字段（字段级错误时填写）。
+  string field = 5;
+}
+
+// ---------------------------------------------------------------------------
+// 启动帧（anonymous pipe，4 字节大端长度 + BootstrapEnvelope）
+// ---------------------------------------------------------------------------
+
+enum BootstrapAction {
+  BOOTSTRAP_ACTION_UNSPECIFIED = 0;
+  BOOTSTRAP_ACTION_INIT = 1;
+  BOOTSTRAP_ACTION_ROTATE_PREPARE = 2;
+  BOOTSTRAP_ACTION_ROTATE_ACTIVATE = 3;
+  BOOTSTRAP_ACTION_ROTATE_RETIRE = 4;
+  BOOTSTRAP_ACTION_ROTATE_ABORT = 5;
+  BOOTSTRAP_ACTION_UPDATE_CALLBACK_TRUST = 6;
+}
+
+// CertificateMaterial 是一组凭证材料。私钥仅经管道下发，禁止写入命令行、环境、日志或快照。
+message CertificateMaterial {
+  // trust_root_pem 为验证对端所需的 PEM 信任锚（可拼接多张证书）。
+  bytes trust_root_pem = 1;
+  bytes leaf_certificate_pem = 2;
+  bytes leaf_private_key_pem = 3;
+  // generation 是证书代次，轮换时递增。
+  uint64 generation = 4;
+  int64 not_after_unix = 5;
+}
+
+// CertificateIdentity 是证书 URI SAN 中绑定的身份。
+message CertificateIdentity {
+  string plugin_id = 1;
+  string session_id = 2;
+  // role 取值：host-client、plugin-server、callback-client、callback-server。
+  string role = 3;
+}
+
+// CallbackEndpoint 描述宿主共享回调监听器。
+message CallbackEndpoint {
+  // address 形如 127.0.0.1:port。
+  string address = 1;
+  CertificateIdentity server_identity = 2;
+  bytes server_trust_root_pem = 3;
+}
+
+// BootstrapInit 是首个启动帧内容。
+message BootstrapInit {
+  // transport_version 固定为 1（与 DescribeResponse.transport_version="1" 对应）。
+  uint32 transport_version = 1;
+  // server_credential 是插件业务服务端叶证书，trust_root_pem 为正向会话根（宿主客户端由该根验证）。
+  CertificateMaterial server_credential = 2;
+  // session_token 用于受保护 metadata 的会话令牌。
+  string session_token = 3;
+  // callback_client_credential 仅在会话需要回调写回时下发。
+  CertificateMaterial callback_client_credential = 4;
+  // callback_endpoint 仅在会话需要回调写回时下发。
+  CallbackEndpoint callback_endpoint = 5;
+}
+
+// RotationDirective 是正向/反向凭证轮换指令。
+message RotationDirective {
+  string rotation_id = 1;
+  uint64 generation = 2;
+  // material_digest 是首次材料摘要（十六进制 SHA-256），重发必须一致。
+  string material_digest = 3;
+  CertificateMaterial server_credential = 4;
+  CertificateMaterial callback_client_credential = 5;
+  CallbackEndpoint callback_endpoint = 6;
+}
+
+// CallbackTrustPhase 区分共享回调服务端轮换阶段。
+enum CallbackTrustPhase {
+  CALLBACK_TRUST_PHASE_UNSPECIFIED = 0;
+  CALLBACK_TRUST_PHASE_PREPARE = 1;
+  CALLBACK_TRUST_PHASE_ACTIVATE = 2;
+  CALLBACK_TRUST_PHASE_RETIRE = 3;
+}
+
+// CallbackTrustUpdate 下发共享回调服务端信任集与阶段。
+message CallbackTrustUpdate {
+  string rotation_id = 1;
+  uint64 generation = 2;
+  string material_digest = 3;
+  // trust_roots_pem 为重叠期内的全部信任锚。
+  repeated bytes trust_roots_pem = 4;
+  CallbackEndpoint endpoint = 5;
+  CallbackTrustPhase phase = 6;
+}
+
+// BootstrapEnvelope 是匿名管道上的完整帧正文。
+message BootstrapEnvelope {
+  uint32 version = 1;
+  BootstrapAction action = 2;
+  // sequence 单调递增，重发使用新序号。
+  uint64 sequence = 3;
+  string session_id = 4;
+  string plugin_id = 5;
+  BootstrapInit init = 10;
+  RotationDirective rotation = 11;
+  CallbackTrustUpdate callback_trust = 12;
+}
+
+// ---------------------------------------------------------------------------
+// PluginControl：通用进程身份、传输状态与停机
+// ---------------------------------------------------------------------------
+
+message DescribeRequest {}
+
+message DescribeResponse {
+  string plugin_id = 1;
+  string plugin_type = 2;
+  string package_version = 3;
+  string protocol_version = 4;
+  // storage_protocol_version 仅 Storage 类型填写。
+  string storage_protocol_version = 5;
+  string transport_protocol = 6;
+  string transport_version = 7;
+  string transport_security = 8;
+  repeated string services = 9;
+  string session_id = 10;
+}
+
+message GetTransportStatusRequest {}
+
+enum RotationPhase {
+  ROTATION_PHASE_UNSPECIFIED = 0;
+  ROTATION_PHASE_STAGED = 1;
+  ROTATION_PHASE_ACTIVE = 2;
+  ROTATION_PHASE_RETIRED = 3;
+  ROTATION_PHASE_ABORTED = 4;
+  ROTATION_PHASE_FAILED = 5;
+}
+
+// RotationState 描述单次轮换的当前状态，不返回任何密钥。
+message RotationState {
+  string rotation_id = 1;
+  uint64 generation = 2;
+  string material_digest = 3;
+  RotationPhase phase = 4;
+  string error = 5;
+  // verify_address 仅在 STAGED 阶段提供临时回环验证监听器地址。
+  string verify_address = 6;
+  // scope 取值：session、callback_server。
+  string scope = 7;
+}
+
+message TransportStatus {
+  string session_id = 1;
+  string plugin_id = 2;
+  uint64 active_generation = 3;
+  repeated RotationState rotations = 4;
+  uint64 callback_trust_generation = 5;
+  string callback_trust_digest = 6;
+  repeated string errors = 7;
+}
+
+message VerifyTransportRequest {
+  string rotation_id = 1;
+  uint64 generation = 2;
+}
+
+message VerifyTransportResponse {
+  bool verified = 1;
+  string rotation_id = 2;
+  uint64 generation = 3;
+  string message = 4;
+}
+
+message ShutdownRequest {
+  bool force = 1;
+}
+
+message ShutdownResponse {}
+
+service PluginControl {
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+  rpc GetTransportStatus(GetTransportStatusRequest) returns (TransportStatus);
+  rpc VerifyTransport(VerifyTransportRequest) returns (VerifyTransportResponse);
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+}

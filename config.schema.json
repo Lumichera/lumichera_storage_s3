@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "driver_type": "s3",
+  "auth_mode": "static",
+  "location_contract_version": 1,
+  "root": {
+    "supported": true,
+    "required": false,
+    "label": "对象键前缀（Root）",
+    "label_i18n": "storage.schema.s3.root.label",
+    "description": "所有对象键的公共前缀；未设置 settings.key_prefix 时生效。",
+    "description_i18n": "storage.schema.s3.root.desc",
+    "placeholder": "lumichera/photos"
+  },
+  "groups": [
+    {
+      "id": "connection",
+      "label": "连接与认证",
+      "label_i18n": "storage.schema.group.connection",
+      "order": 10
+    },
+    {
+      "id": "transfer",
+      "label": "上传与传输",
+      "label_i18n": "storage.schema.group.transfer",
+      "order": 20
+    },
+    {
+      "id": "render",
+      "label": "服务端缩略图渲染",
+      "label_i18n": "storage.schema.group.render",
+      "order": 30,
+      "collapsible": true
+    }
+  ],
+  "fields": [
+    {
+      "key": "endpoint",
+      "aliases": ["url", "host"],
+      "type": "string",
+      "required": false,
+      "location_role": "endpoint",
+      "validation": {
+        "max_length": 512
+      },
+      "ui": {
+        "group": "connection",
+        "order": 10,
+        "widget": "text",
+        "label": "Endpoint",
+        "placeholder": "https://s3.amazonaws.com"
+      }
+    },
+    {
+      "key": "bucket",
+      "aliases": ["bucket_name"],
+      "type": "string",
+      "required": true,
+      "location_role": "container",
+      "validation": {
+        "min_length": 1,
+        "max_length": 255
+      },
+      "ui": {
+        "group": "connection",
+        "order": 20,
+        "widget": "text",
+        "label": "Bucket"
+      }
+    },
+    {
+      "key": "region",
+      "aliases": ["location"],
+      "type": "string",
+      "location_role": "container",
+      "location_case_insensitive": true,
+      "ui": {
+        "group": "connection",
+        "order": 30,
+        "widget": "text",
+        "label": "Region",
+        "placeholder": "us-east-1"
+      }
+    },
+    {
+      "key": "key_prefix",
+      "type": "string",
+      "location_role": "prefix",
+      "location_root_fallback": "always",
+      "ui": {
+        "group": "connection",
+        "order": 35,
+        "widget": "text",
+        "label": "对象键前缀（覆盖 Root）"
+      }
+    },
+    {
+      "key": "access_key",
+      "aliases": ["access_key_id", "ak"],
+      "type": "string",
+      "required": false,
+      "secret": true,
+      "ui": {
+        "group": "connection",
+        "order": 40,
+        "widget": "password",
+        "label": "Access Key"
+      }
+    },
+    {
+      "key": "secret_key",
+      "aliases": ["secret_access_key", "sk"],
+      "type": "string",
+      "required": false,
+      "secret": true,
+      "ui": {
+        "group": "connection",
+        "order": 50,
+        "widget": "password",
+        "label": "Secret Key"
+      }
+    },
+    {
+      "key": "session_token",
+      "aliases": ["token"],
+      "type": "string",
+      "secret": true,
+      "ui": {
+        "group": "connection",
+        "order": 55,
+        "widget": "password",
+        "label": "Session Token"
+      }
+    },
+    {
+      "key": "path_style",
+      "aliases": ["force_path_style", "use_path_style"],
+      "type": "boolean",
+      "default": false,
+      "ui": {
+        "group": "connection",
+        "order": 60,
+        "widget": "switch",
+        "label": "Path-Style 访问"
+      }
+    },
+    {
+      "key": "insecure",
+      "aliases": ["skip_tls_verify"],
+      "type": "boolean",
+      "default": false,
+      "ui": {
+        "group": "connection",
+        "order": 70,
+        "widget": "switch",
+        "label": "跳过 TLS 证书校验"
+      }
+    },
+    {
+      "key": "disable_ssl",
+      "aliases": ["plain_http"],
+      "type": "boolean",
+      "default": false,
+      "ui": {
+        "group": "connection",
+        "order": 80,
+        "widget": "switch",
+        "label": "禁用 HTTPS"
+      }
+    },
+    {
+      "key": "storage_class",
+      "type": "string",
+      "ui": {
+        "group": "transfer",
+        "order": 5,
+        "widget": "text",
+        "label": "存储类型（StorageClass）"
+      }
+    },
+    {
+      "key": "part_size",
+      "type": "integer",
+      "validation": {
+        "min": 0
+      },
+      "ui": {
+        "group": "transfer",
+        "order": 10,
+        "widget": "number",
+        "label": "分片大小（字节）",
+        "description": "0 或留空默认 16 MiB；非零值按 S3 协议范围钳制在 5 MiB–5 GiB 之间。"
+      }
+    },
+    {
+      "key": "concurrency",
+      "type": "integer",
+      "validation": {
+        "min": 0
+      },
+      "ui": {
+        "group": "transfer",
+        "order": 20,
+        "widget": "number",
+        "label": "并发分片数",
+        "description": "0 或留空默认 1（顺序上传）；非零值在流式分片上传时启用并发（上限 16，并受单次 256 MiB 内存预算保护）。"
+      }
+    },
+    {
+      "key": "render_domain",
+      "aliases": ["render_endpoint"],
+      "type": "string",
+      "validation": {
+        "max_length": 512
+      },
+      "ui": {
+        "group": "render",
+        "order": 10,
+        "widget": "text",
+        "label": "渲染域名"
+      }
+    },
+    {
+      "key": "render_thumb",
+      "aliases": ["server_thumb"],
+      "type": "boolean",
+      "ui": {
+        "group": "render",
+        "order": 20,
+        "widget": "switch",
+        "label": "启用服务端缩略图",
+        "visible_when": {
+          "field": "render_domain",
+          "not_empty": true
+        }
+      }
+    },
+    {
+      "key": "render_private",
+      "aliases": ["render_need_token"],
+      "type": "boolean",
+      "default": false,
+      "ui": {
+        "group": "render",
+        "order": 30,
+        "widget": "switch",
+        "label": "私有空间签名渲染",
+        "visible_when": {
+          "field": "render_domain",
+          "not_empty": true
+        }
+      }
+    },
+    {
+      "key": "render_ttl",
+      "type": "integer",
+      "validation": {
+        "min": 0
+      },
+      "ui": {
+        "group": "render",
+        "order": 40,
+        "widget": "number",
+        "label": "渲染链接有效期（秒）",
+        "visible_when": {
+          "field": "render_domain",
+          "not_empty": true
+        }
+      }
+    }
+  ]
+}
